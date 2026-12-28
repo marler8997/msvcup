@@ -109,6 +109,64 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (file_list.term != .exited or file_list.term.exited != 0) fail("list-payloads with the output of print-builtin-recipes failed with {}:\n{s}", .{ file_list.term, file_list.stderr });
         if (!std.mem.eql(u8, builtin_list.stdout, file_list.stdout)) fail("the output of print-builtin-recipes doesn't select what the builtin recipes do, expected:\n{s}\nactual:\n{s}", .{ builtin_list.stdout, file_list.stdout });
     }
+    // What each --manifest-update option does for every lock file and cached manifest. There's no
+    // network, so each install fails at the first thing it tries to download.
+    {
+        var offline_env_map = try env_map.clone(arena);
+        try offline_env_map.put("https_proxy", "http://127.0.0.1:1");
+        const matching = "diasdk-1.2.3" ++ a_line;
+        const mismatched = "diasdk-4.5" ++ b_line;
+        const From = enum { lock_file, cached_manifest, latest_manifest };
+        for ([_]struct { option: []const u8, lock: ?[]const u8, cached: bool, expected: From }{
+            .{ .option = "lazy", .lock = matching, .cached = true, .expected = .lock_file },
+            .{ .option = "lazy", .lock = matching, .cached = false, .expected = .lock_file },
+            .{ .option = "lazy", .lock = mismatched, .cached = true, .expected = .cached_manifest },
+            .{ .option = "lazy", .lock = mismatched, .cached = false, .expected = .latest_manifest },
+            .{ .option = "lazy", .lock = null, .cached = true, .expected = .cached_manifest },
+            .{ .option = "lazy", .lock = null, .cached = false, .expected = .latest_manifest },
+            // the old name of lazy
+            .{ .option = "off", .lock = mismatched, .cached = true, .expected = .cached_manifest },
+            .{ .option = "always", .lock = matching, .cached = true, .expected = .lock_file },
+            .{ .option = "always", .lock = matching, .cached = false, .expected = .lock_file },
+            .{ .option = "always", .lock = mismatched, .cached = true, .expected = .latest_manifest },
+            .{ .option = "always", .lock = mismatched, .cached = false, .expected = .latest_manifest },
+            .{ .option = "always", .lock = null, .cached = true, .expected = .latest_manifest },
+            .{ .option = "always", .lock = null, .cached = false, .expected = .latest_manifest },
+        }, 0..) |case, i| {
+            const lock_path = try std.fmt.allocPrint(arena, "update{}.lock", .{i});
+            if (case.lock) |lock| try work_dir.writeFile(io, .{ .sub_path = lock_path, .data = lock });
+            if (case.cached) {
+                try work_dir.writeFile(io, .{ .sub_path = manifest_sub_path, .data = complete });
+            } else work_dir.deleteFile(io, manifest_sub_path) catch |e| switch (e) {
+                error.FileNotFound => {},
+                else => |err| return err,
+            };
+            const option = try std.fmt.allocPrint(arena, "--manifest-update-{s}", .{case.option});
+            const result = try msvcup(io, arena, msvcup_exe, work_path, &offline_env_map, &.{ "install", "out", "diasdk-1.2.3", option, "--lock-file", lock_path });
+            if (result.term != .exited or result.term.exited == 0) fail("expected {s} case {} to fail downloading but got {}:\n{s}", .{ option, i, result.term, result.stderr });
+
+            const deprecated = std.mem.indexOf(u8, result.stderr, "--manifest-update-off is deprecated, use --manifest-update-lazy") != null;
+            if (deprecated != std.mem.eql(u8, case.option, "off")) fail("{s} deprecated={}:\n{s}", .{ option, deprecated, result.stderr });
+
+            const fetched_payload = std.mem.indexOf(u8, result.stderr, "fetch: http://127.0.0.1:1/a.vsix") != null;
+            const wrote_lock = std.mem.indexOf(u8, result.stderr, "1 payloads:") != null;
+            const actual: From = if (std.mem.indexOf(u8, result.stderr, "resolving URL") != null)
+                .latest_manifest
+            else if (fetched_payload and wrote_lock)
+                .cached_manifest
+            else if (fetched_payload)
+                .lock_file
+            else
+                fail("{s} case {} didn't download anything:\n{s}", .{ option, i, result.stderr });
+            if (actual != case.expected) fail("expected {s} case {} to install from the {t} but it used the {t}:\n{s}", .{ option, i, case.expected, actual, result.stderr });
+
+            if (case.cached) {
+                const manifest = try work_dir.readFileAlloc(io, manifest_sub_path, arena, .unlimited);
+                if (!std.mem.eql(u8, manifest, complete)) fail("{s} case {} changed the manifest", .{ option, i });
+            }
+        }
+        try work_dir.writeFile(io, .{ .sub_path = manifest_sub_path, .data = complete });
+    }
     // rules that select a payload msvcup can't install as their package
     try work_dir.writeFile(io, .{ .sub_path = "cab.recipes", .data = "extra-{version} version={version} fileName=c.cab\n" });
     try work_dir.writeFile(io, .{ .sub_path = "ninja.recipes", .data = "# not a ninja release\nninja-{version} version={version} fileName=b.vsix\n" });
@@ -119,25 +177,27 @@ pub fn main(init: std.process.Init.Minimal) !void {
     // each is an error, not a panic, that says which file and what's wrong with it
     for ([_]struct { args: []const []const u8, expected: []const []const u8 }{
         .{
-            .args = &.{ "install", "out", "extra-4.5", "--manifest-update-off", "--lock-file", "cab.lock", "--add-recipes", "cab.recipes" },
+            .args = &.{ "install", "out", "extra-4.5", "--manifest-update-lazy", "--lock-file", "cab.lock", "--add-recipes", "cab.recipes" },
             .expected = &.{ "cab.recipes:1: selects payload 'c.cab' of package 'Other.Tool'", "select the msi" },
         },
         .{
-            .args = &.{ "install", "out", "ninja-4.5", "--manifest-update-off", "--lock-file", "ninja.lock", "--no-builtin-recipes", "--add-recipes", "ninja.recipes" },
+            .args = &.{ "install", "out", "ninja-4.5", "--manifest-update-lazy", "--lock-file", "ninja.lock", "--no-builtin-recipes", "--add-recipes", "ninja.recipes" },
             .expected = &.{ "ninja.recipes:2: selects payload 'b.vsix' of package 'Other.Tool'", "a ninja payload's url must have " },
         },
         .{
-            .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-off", "--lock-file", "recipe-last.lock" },
+            .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-lazy", "--lock-file", "recipe-last.lock" },
             .expected = &.{"recipe-last.lock:2: the recipes must come before the payloads"},
         },
         .{
-            .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-off", "--lock-file", "bad-recipe.lock" },
+            .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-lazy", "--lock-file", "bad-recipe.lock" },
             .expected = &.{"bad-recipe.lock:1: invalid recipe: unknown predicate"},
         },
         .{
-            .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-off", "--lock-file", "autoenv-payload.lock" },
+            .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-lazy", "--lock-file", "autoenv-payload.lock" },
             .expected = &.{"autoenv-payload.lock:1: invalid msvcup pkg 'autoenv'"},
         },
+        .{ .args = &.{ "install", "out", "diasdk-1.2.3" }, .expected = &.{"missing --manifest-update-lazy or --manifest-update-always"} },
+        .{ .args = &.{ "install", "out", "diasdk-1.2.3", "--manifest-update-daily" }, .expected = &.{"--manifest-update-daily isn't implemented"} },
         // the payload the builtin recipes give to diasdk
         .{ .args = &.{ "list", "--add-recipes", "tool.recipes" }, .expected = &.{ "matches multiple rules", "builtin recipes.txt:", "tool.recipes:2" } },
         .{ .args = &.{ "list", "--add-recipes", "bad.recipes" }, .expected = &.{ "bad.recipes:2: ", "unknown predicate" } },
@@ -148,7 +208,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .args = &.{ "list", "--add-recipes" }, .expected = &.{"--add-recipes missing argument"} },
         .{ .args = &.{ "list", "--no-builtin-recipes" }, .expected = &.{"leaves no recipes"} },
         .{
-            .args = &.{ "install", "out", "other-1.2.3", "--manifest-update-off", "--no-builtin-recipes", "--add-recipes", "tool.recipes" },
+            .args = &.{ "install", "out", "other-1.2.3", "--manifest-update-lazy", "--no-builtin-recipes", "--add-recipes", "tool.recipes" },
             .expected = &.{ "unknown package 'other-1.2.3'", "no recipe makes it" },
         },
     }) |case| {
@@ -202,7 +262,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .{ .pkg = "extra-4.5", .recipe_args = &.{ "--no-builtin-recipes", "--add-recipes", "extra.recipes" }, .not_used = null, .lock = "no-builtin-recipes\n" ++ extra_lock },
         .{ .pkg = "extra-4.5", .recipe_args = &.{ "--add-recipes", "extra.recipes" }, .not_used = "lock file was made without msvcup's builtin recipes", .lock = extra_lock },
     }) |case| {
-        const argv = try std.mem.concat(arena, []const u8, &.{ &.{ "install", "out", case.pkg, "--manifest-update-off", "--lock-file", "recipes.lock" }, case.recipe_args });
+        const argv = try std.mem.concat(arena, []const u8, &.{ &.{ "install", "out", case.pkg, "--manifest-update-lazy", "--lock-file", "recipes.lock" }, case.recipe_args });
         const cmdline = try std.mem.join(arena, " ", argv);
         const result = try msvcup(io, arena, msvcup_exe, work_path, &env_map, argv);
         if (result.term != .exited or result.term.exited == 0) fail("expected 'msvcup {s}' to fail downloading but got {}:\n{s}", .{ cmdline, result.term, result.stderr });

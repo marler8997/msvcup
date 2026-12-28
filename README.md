@@ -24,10 +24,12 @@ These examples contain batch scripts that download msvcup, install an MSVC/SDK, 
 After downloading msvcup, the example will install the toolchain and an SDK with a command like this:
 
 ```batch
-> msvcup install msvc autoenv msvc-14.44.17.14 sdk-10.0.22621.7
+> msvcup install msvc --manifest-update-lazy autoenv msvc-14.44.17.14 sdk-10.0.22621.7
 ```
 
 That command would install the 3 packages "autoenv", "msvc-14.44.17.14" and "sdk-10.0.22621.7" to the "msvc" directory. It also creates a lock file named "msvc.lock" alongside that msvc directory. This lock file contains all the packages and payloads along with URL's and hashes for everything msvcup installs. This lock file is meant to be commited to source control and its content is a hashable representation of all the content msvcup installs along with the entirety of all info msvcup requires to download everything.
+
+msvcup only needs Microsoft's package manifests when the lock file doesn't match what you're installing. When that happens, `--manifest-update-lazy` only downloads the ones it doesn't already have, and `--manifest-update-always` downloads the latest. To update a lock file that already matches, delete it first.
 
 Use the `msvcup list` command to query the available packages/versions. Also note that msvcup caches everything it downloads into a global directory. Deleting the install directory and re-installing should require no network access.
 
@@ -56,7 +58,7 @@ msvc-{version} id=Microsoft.VC.{version}.ASAN.X64.base
 Pass it to `install` with `--add-recipes`, and `cl /fsanitize=address` will work:
 
 ```batch
-> msvcup install msvc --manifest-update-off --add-recipes asan.txt autoenv msvc-14.44.17.14 sdk-10.0.26100.15
+> msvcup install msvc --manifest-update-lazy --add-recipes asan.txt autoenv msvc-14.44.17.14 sdk-10.0.26100.15
 ```
 
 - `msvcup list-payloads` shows everything a recipe can select, along with the msvcup package it already belongs to, if any.

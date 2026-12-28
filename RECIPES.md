@@ -11,7 +11,7 @@ orca-{version} version={version} fileName=Installers/Orca-x86_en-us.msi
 If the rule is in `orca.txt`, this installs it:
 
 ```batch
-> msvcup install orca --manifest-update-off --add-recipes orca.txt orca-10.0.26100.15
+> msvcup install orca --manifest-update-lazy --add-recipes orca.txt orca-10.0.26100.15
 ```
 
 msvcup's own packages are defined in the same format. Print their rules with `msvcup print-builtin-recipes`.
@@ -113,7 +113,7 @@ The vcvars scripts and autoenv only add the directories that the builtin `msvc` 
 To select a payload that a builtin rule already selects, leave out the builtin recipes with `--no-builtin-recipes`. With the `fxc` rule above in `fxc.txt`, this installs `fxc.exe` without the rest of the SDK:
 
 ```batch
-> msvcup install fxc --manifest-update-off --no-builtin-recipes --add-recipes fxc.txt fxc-10.0.26100.15
+> msvcup install fxc --manifest-update-lazy --no-builtin-recipes --add-recipes fxc.txt fxc-10.0.26100.15
 ```
 
 This leaves out every builtin rule. To change some and keep the rest, save them to a file, edit it and pass that instead:

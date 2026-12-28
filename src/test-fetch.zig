@@ -114,8 +114,8 @@ const Env = struct {
 
     fn argv(env: Env, cache: []const u8, inst: []const u8, lock: []const u8) ![]const []const u8 {
         return env.arena.dupe([]const u8, &.{
-            env.msvcup_exe, "install",               inst,         "--cache-dir", cache, "--lock-file",
-            lock,           "--manifest-update-off", "diasdk-1.0",
+            env.msvcup_exe, "install",                inst,         "--cache-dir", cache, "--lock-file",
+            lock,           "--manifest-update-lazy", "diasdk-1.0",
         });
     }
 

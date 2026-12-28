@@ -7,6 +7,7 @@
 const process_count = 8;
 const round_count = 150;
 const round_ms = 12;
+const replace_count = 40;
 const content_len = 8192;
 
 pub fn main(init: std.process.Init.Minimal) !void {
@@ -99,6 +100,20 @@ fn testOneProcess(io: std.Io, arena: std.mem.Allocator, work_dir: std.Io.Dir, wo
     try work_dir.writeFile(io, .{ .sub_path = "one/f", .data = "finished" });
     if ((try AtomicFile.lock(io, tmp, dest)) != .exists) fail("lock didn't notice the destination", .{});
     expectMissing(io, work_dir, "one/f.fetching", "lock left the file behind when the destination exists");
+
+    // without a destination given to lock, finish replaces the one that exists, even if it's open
+    {
+        const reader = try work_dir.openFile(io, "one/f", .{});
+        defer reader.close(io);
+        var atomic_file = (try AtomicFile.lock(io, tmp, null)).locked;
+        defer atomic_file.deinit(io);
+        try atomic_file.file.writeStreamingAll(io, "replaced");
+        var buf: [20]u8 = undefined;
+        if (!std.mem.eql(u8, try work_dir.readFile(io, "one/f", &buf), "finished")) fail("the destination changed before finish", .{});
+        try atomic_file.finish(io, dest);
+        if (!std.mem.eql(u8, try work_dir.readFile(io, "one/f", &buf), "replaced")) fail("finish didn't replace the destination", .{});
+    }
+    expectMissing(io, work_dir, "one/f.fetching", "finish left the file behind after replacing the destination");
     try work_dir.deleteTree(io, "one");
 }
 
@@ -170,6 +185,21 @@ fn child(io: std.Io, arena: std.mem.Allocator, work_path: []const u8, start_ms: 
             .other_name => try atomic_file.finish(io, try std.fmt.allocPrint(a, "{s}.other{}-{}", .{ dest, id, rand.int(u32) })),
             .abort => {},
         }
+    }
+
+    // everyone replaces the same file while the others read it, like --manifest-update-always
+    const dest = try std.Io.Dir.path.join(arena, &.{ work_path, "replaced" });
+    const tmp = try std.fmt.allocPrint(arena, "{s}.fetching", .{dest});
+    for (0..replace_count) |_| {
+        {
+            var atomic_file = (try AtomicFile.lock(io, tmp, null)).locked;
+            defer atomic_file.deinit(io);
+            var content: [content_len]u8 = undefined;
+            @memset(&content, 'a' + id);
+            try atomic_file.file.writeStreamingAll(io, &content);
+            try atomic_file.finish(io, dest);
+        }
+        for (0..10) |_| expectWhole(io, .cwd(), dest);
     }
 }
 

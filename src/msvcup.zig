@@ -147,10 +147,11 @@ fn writeUsage(w: *std.Io.Writer, msvcup_dir: MsvcupDir) error{WriteFailed}!void 
         \\                            | the packages being installed.
         \\                            | default: {[channel]s}
         \\  --lock-file PATH          | A manifest to hold all payloads/urls installed.
-        \\  --manifest-update-<OPT>   | Controls whether to update to the latest manifest
-        \\                            | if it's already been downloaded. This option will
-        \\                            | control whether it's updated to the latest, OPT
-        \\                            | can be set to "off", "daily", or "always".
+        \\  --manifest-update-<OPT>   | Required. Which manifest to use if there's no lock file
+        \\                            | or it doesn't match what's being installed. OPT is one of:
+        \\                            |   lazy    the one that's already downloaded, or the
+        \\                            |           latest if there isn't one
+        \\                            |   always  the latest
         \\  --msiexec                 | use msiexec.exe rather than builtin msi installer
         \\
     ,
@@ -246,7 +247,7 @@ fn listCommand(io: std.Io, environ: std.process.Environ, arena: std.mem.Allocato
 
     const msvcup_dir: MsvcupDir = try .alloc(environ, arena);
 
-    const vsman = try readVsManifestLocking(io, environ, arena, root_node, scratch, msvcup_dir, channel, .off);
+    const vsman = try readVsManifestLocking(io, environ, arena, root_node, scratch, msvcup_dir, channel, .lazy);
     defer vsman.freeConst(arena);
     scratch_instance.reset();
 
@@ -370,7 +371,7 @@ fn listPayloads(io: std.Io, environ: std.process.Environ, arena: std.mem.Allocat
 
     const msvcup_dir: MsvcupDir = try .alloc(environ, arena);
 
-    const vsman = try readVsManifestLocking(io, environ, arena, root_node, scratch, msvcup_dir, channel, .off);
+    const vsman = try readVsManifestLocking(io, environ, arena, root_node, scratch, msvcup_dir, channel, .lazy);
     defer vsman.freeConst(arena);
     scratch_instance.reset();
 
@@ -819,10 +820,13 @@ fn install(io: std.Io, environ: std.process.Environ, arena: std.mem.Allocator, a
                 }
             } else if (std.mem.eql(u8, arg, "--lock-file")) {
                 maybe_lock_file = args.next() orelse errExit("--lock-file missing argument", .{});
+            } else if (std.mem.eql(u8, arg, "--manifest-update-lazy")) {
+                maybe_manifest_update = .lazy;
             } else if (std.mem.eql(u8, arg, "--manifest-update-off")) {
-                maybe_manifest_update = .off;
+                log.warn("--manifest-update-off is deprecated, use --manifest-update-lazy, it does the same thing", .{});
+                maybe_manifest_update = .lazy;
             } else if (std.mem.eql(u8, arg, "--manifest-update-daily")) {
-                maybe_manifest_update = .daily;
+                errExit("--manifest-update-daily isn't implemented, use --manifest-update-lazy or --manifest-update-always", .{});
             } else if (std.mem.eql(u8, arg, "--manifest-update-always")) {
                 maybe_manifest_update = .always;
             } else if (std.mem.eql(u8, arg, "--channel")) {
@@ -850,7 +854,7 @@ fn install(io: std.Io, environ: std.process.Environ, arena: std.mem.Allocator, a
             .msvcup_pkgs = msvcup_pkgs.toOwnedSlice(arena) catch |e| oom(e),
             .lock_file = maybe_lock_file orelse try defaultLockFile(arena, install_dir),
             .manifest_update = maybe_manifest_update orelse errExit(
-                "missing one of --manifest-update-off, --manifest-update-daily or --manifest-update-always",
+                "missing --manifest-update-lazy or --manifest-update-always",
                 .{},
             ),
             .channel = channel,
@@ -889,56 +893,49 @@ fn install(io: std.Io, environ: std.process.Environ, arena: std.mem.Allocator, a
     var scratch_instance: ScratchAllocator = .init();
     const scratch = scratch_instance.allocator();
 
-    const try_no_update = switch (config.manifest_update) {
-        .off => true,
-        .daily => @panic("todo"),
-        .always => false,
+    const maybe_lock_file_content: ?[]const u8 = blk: {
+        if (std.Io.Dir.cwd().openFile(io, config.lock_file, .{})) |lock_file| {
+            defer lock_file.close(io);
+            log.info("lock file found: '{s}'", .{config.lock_file});
+            break :blk try readToEndAlloc(io, lock_file, arena);
+        } else |err| switch (err) {
+            error.FileNotFound => {
+                log.info("lock file NOT found: '{s}'", .{config.lock_file});
+                break :blk null;
+            },
+            else => |e| return e,
+        }
     };
-    if (try_no_update) {
-        const maybe_lock_file_content: ?[]const u8 = blk: {
-            if (std.Io.Dir.cwd().openFile(io, config.lock_file, .{})) |lock_file| {
-                defer lock_file.close(io);
-                log.info("lock file found: '{s}'", .{config.lock_file});
-                break :blk try readToEndAlloc(io, lock_file, arena);
-            } else |err| switch (err) {
-                error.FileNotFound => {
-                    log.info("lock file NOT found: '{s}'", .{config.lock_file});
-                    break :blk null;
-                },
-                else => |e| return e,
-            }
-        };
-        if (maybe_lock_file_content) |content| {
-            if (checkLockFile(
+    if (maybe_lock_file_content) |content| {
+        if (checkLockFile(
+            config.lock_file,
+            content,
+            config.autoenv,
+            &recipes,
+            config.msvcup_pkgs,
+        )) |mismatch| {
+            std.log.info("{f}", .{mismatch});
+        } else {
+            const result = try installFromLockFileLocking(
+                io,
+                environ,
+                scratch,
+                root_node,
+                config.install_dir,
+                cache_dir,
                 config.lock_file,
                 content,
-                config.autoenv,
-                &recipes,
-                config.msvcup_pkgs,
-            )) |mismatch| {
-                std.log.info("{f}", .{mismatch});
-            } else {
-                const result = try installFromLockFileLocking(
-                    io,
-                    environ,
-                    scratch,
-                    root_node,
-                    config.install_dir,
-                    cache_dir,
-                    config.lock_file,
-                    content,
-                    .{ .msiexec = config.msiexec },
-                );
-                scratch_instance.reset();
-                switch (result) {
-                    .success => return 0,
-                    .version_mismatch => {},
-                }
+                .{ .msiexec = config.msiexec },
+            );
+            scratch_instance.reset();
+            switch (result) {
+                .success => return 0,
+                .version_mismatch => {},
             }
         }
     }
 
-    const vsman = try readVsManifestLocking(io, environ, arena, root_node, scratch, msvcup_dir, config.channel, .off);
+    const vsman = try readVsManifestLocking(io, environ, arena, root_node, scratch, msvcup_dir, config.channel, config.manifest_update);
     defer vsman.freeConst(arena);
     scratch_instance.reset();
 
@@ -2827,14 +2824,13 @@ fn readVsManifestLocking(
     defer vsman_latest_owning.deinit(allocator);
 
     switch (update) {
-        .off => {
+        .lazy => {
             if (try readFile(io, allocator, vsman_latest_owning.borrow())) |content| return .{
                 .path = vsman_latest_owning.take(),
                 .content = content,
             };
         },
-        .daily => @panic("todo: daily update"),
-        .always => @panic("todo: replace the existing manifest"),
+        .always => {},
     }
 
     var chman = try readChManifestLocking(io, environ, scratch, progress_node, scratch, msvcup_dir, channel, update);
@@ -2842,7 +2838,7 @@ fn readVsManifestLocking(
 
     const fetch_path = msvcup_dir.path(scratch, .{ "manifest", manifest_dir.slice(), "latest.fetching" }) catch |e| oom(e);
     defer scratch.free(fetch_path);
-    switch (try AtomicFile.lock(io, fetch_path, vsman_latest_owning.borrow())) {
+    switch (try AtomicFile.lock(io, fetch_path, if (update == .always) null else vsman_latest_owning.borrow())) {
         .exists => {},
         .locked => |locked| {
             var atomic_file = locked;
@@ -3058,14 +3054,13 @@ fn readChManifestLocking(
     defer chman_latest_owning.deinit(allocator);
 
     switch (update) {
-        .off => {
+        .lazy => {
             if (try readFile(io, allocator, chman_latest_owning.borrow())) |content| return .{
                 .path = chman_latest_owning.take(),
                 .content = content,
             };
         },
-        .daily => @panic("todo: daily update"),
-        .always => @panic("todo: replace the existing manifest"),
+        .always => {},
     }
 
     // the url of a channel manifest is what a channel url redirects to, so there's nothing
@@ -3090,7 +3085,7 @@ fn readChManifestLocking(
 
     const fetch_path = msvcup_dir.path(scratch, .{ "manifest", manifest_dir.slice(), "latest.fetching" }) catch |e| oom(e);
     defer scratch.free(fetch_path);
-    switch (try AtomicFile.lock(io, fetch_path, chman_latest_owning.borrow())) {
+    switch (try AtomicFile.lock(io, fetch_path, if (update == .always) null else chman_latest_owning.borrow())) {
         .exists => {},
         .locked => |locked| {
             var atomic_file = locked;
@@ -3182,19 +3177,18 @@ fn resolveChManifestUrlLocking(
     defer chman_latest_url_path_owning.deinit(allocator);
 
     switch (update) {
-        .off => {
+        .lazy => {
             if (try readFile(io, allocator, chman_latest_url_path_owning.borrow())) |content| return .{
                 .path = chman_latest_url_path_owning.take(),
                 .content = content,
             };
         },
-        .daily => @panic("todo: daily update"),
-        .always => @panic("todo: replace the existing url file"),
+        .always => {},
     }
 
     const fetch_path = msvcup_dir.path(scratch, .{ "manifest", manifest_dir.slice(), "latest.fetching" }) catch |e| oom(e);
     defer scratch.free(fetch_path);
-    switch (try AtomicFile.lock(io, fetch_path, chman_latest_url_path_owning.borrow())) {
+    switch (try AtomicFile.lock(io, fetch_path, if (update == .always) null else chman_latest_url_path_owning.borrow())) {
         .exists => {},
         .locked => |locked| {
             var atomic_file = locked;
@@ -3851,11 +3845,7 @@ fn startsWith(comptime T: type, s: []const T, needle: []const T) ?[]const T {
     return if (std.mem.startsWith(T, s, needle)) s[needle.len..] else null;
 }
 
-const ManifestUpdate = enum {
-    off,
-    daily,
-    always,
-};
+const ManifestUpdate = enum { lazy, always };
 
 fn dottedNumericLessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
     return orderDottedNumeric({}, lhs, rhs) == .lt;
