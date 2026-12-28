@@ -61,6 +61,7 @@ fn run(init: std.process.Init.Minimal) !u8 {
     if (std.mem.eql(u8, cmd, "list")) return listCommand(io, environ, arena, &args);
     if (std.mem.eql(u8, cmd, "list-channels")) return listChannels(io, &args);
     if (std.mem.eql(u8, cmd, "list-payloads")) return listPayloads(io, environ, arena, &args);
+    if (std.mem.eql(u8, cmd, "print-builtin-recipes")) return printBuiltinRecipes(io, &args);
     if (std.mem.eql(u8, cmd, "msi")) return msiCommand(io, arena, &args);
     if (std.mem.eql(u8, cmd, "fetch")) return fetchCommand(io, environ, arena, &args);
     log.err("unknown command '{s}'", .{cmd});
@@ -119,6 +120,8 @@ fn writeUsage(w: *std.Io.Writer, msvcup_dir: MsvcupDir) error{WriteFailed}!void 
         \\                            | installed to {[install_dir]s}.
         \\  list-payloads [--channel CHANNEL] [RecipeOptions]
         \\                            | List all payloads and their msvcup package.
+        \\  print-builtin-recipes     | Print the builtin recipes, in the format that
+        \\                            | --add-recipes takes.
         \\  msi MSI DIR               | Invoke builtin msi installer.
         \\
         \\RecipeOptions (list, list-payloads and install):
@@ -299,6 +302,13 @@ fn listChannels(io: std.Io, args: *std.process.Args.Iterator) !u8 {
     return 0;
 }
 
+fn printBuiltinRecipes(io: std.Io, args: *std.process.Args.Iterator) !u8 {
+    if (args.next()) |arg| errExit("print-builtin-recipes: unknown argument '{s}'", .{arg});
+    var stdout = stdoutFile().writerStreaming(io, &.{});
+    stdout.interface.writeAll(@embedFile("recipes.txt")) catch return stdoutWriteFailed(stdout.err.?);
+    return 0;
+}
+
 const list_payloads_help =
     \\Usage: msvcup list-payloads [--channel CHANNEL] [--add-recipes FILE]... [--no-builtin-recipes]
     \\
@@ -442,37 +452,6 @@ const PayloadListingOrder = struct {
     }
 };
 
-// TODO: expose this documentation, someone writing a file for --add-recipes has nowhere
-//       to read it
-//
-// Recipes select which manifest payloads belong to which msvcup package. msvcup's own are
-// recipes.txt, --add-recipes adds a file's and --no-builtin-recipes leaves msvcup's out.
-//
-// Each rule is one line, an owner followed by predicates that must all match:
-//
-//     OWNER NAME=PATTERN...
-//
-// OWNER is PACKAGE-VERSION where VERSION is either a literal or {version}, which
-// takes the value captured by the {version} in one of the patterns. PACKAGE is one of
-// msvcup's (msvc, sdk, ...) or any other name of lowercase letters and digits: a package
-// only recipes make, its payloads installed without setting up an environment. NAME is one of
-// the attributes shown by "msvcup list-payloads": id, version or fileName. A
-// NAME=PATTERN containing whitespace is wrapped in double quotes.
-//
-// Patterns must match the whole value and are case sensitive, except for:
-//
-//     *          any characters, including none, only at the end of a pattern
-//     {version}  digits separated by dots, i.e. 14.44.17.14
-//     {arch}     x64, x86, arm or arm64, in any case
-//
-// Placeholders consume as much as they can, there's no backtracking. So a.{version}.*
-// matches a.14.44.Tools but not a.14.44.17, where {version} takes all of 14.44.17, and
-// {arch}* matches x64.foo but not x64foo.
-//
-// Lines starting with # are comments.
-//
-// Only payloads of neutral and en-US packages can match. A payload can belong to at
-// most one msvcup package, it's an error if more than one rule matches it.
 const RecipeOptions = struct {
     builtin: bool = true,
     files: std.ArrayList(File) = .empty,

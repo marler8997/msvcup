@@ -44,6 +44,28 @@ These scripts update the `INCLUDE`, `PATH` and `LIB` environment variables which
 
 Note that if you include the "autoenv" package, your install directory will include `autoenv/$ARCH` subdirectories which enables using the toolchain/sdk outside a special command prompt.  It works by installing wrapper executables (`cl.exe`, `link.exe`, etc) that will initialize the environment variables before forwarding to the underlying executables, and also includes toolchain files for CMake/Zig.
 
+## Custom Recipes
+
+msvcup's packages are defined by "recipes", rules that select which of Microsoft's packages go into each msvcup package. Print the builtin recipes with `msvcup print-builtin-recipes`. You can add your own to install something msvcup leaves out. For example, this `asan.txt` adds AddressSanitizer to the msvc package:
+
+```
+msvc-{version} id=Microsoft.VC.{version}.ASAN.Headers.base
+msvc-{version} id=Microsoft.VC.{version}.ASAN.X64.base
+```
+
+Pass it to `install` with `--add-recipes`, and `cl /fsanitize=address` will work:
+
+```batch
+> msvcup install msvc --manifest-update-off --add-recipes asan.txt autoenv msvc-14.44.17.14 sdk-10.0.26100.15
+```
+
+- `msvcup list-payloads` shows everything a recipe can select, along with the msvcup package it already belongs to, if any.
+- A recipe can also define a new package, i.e. `fxc-{version}`. It's installed as plain files, without being added to the vcvars or autoenv environments.
+- It's an error for more than one recipe to select the same payload. To select one that msvcup's own recipes already do, leave them out with `--no-builtin-recipes`.
+- The lock file records the recipes it was made with, so pass the same recipe options every time you install.
+
+See [RECIPES.md](RECIPES.md) for the full format.
+
 ## Additional Features
 
 - **Install metadata**: Every installed file is tracked in `<package>/install`. This allows msvcup to detect file conflicts and allows the user to query which component(s) installed which files.

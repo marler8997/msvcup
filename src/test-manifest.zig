@@ -100,6 +100,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
         if (result.term != .exited or result.term.exited != 0) fail("list-payloads with long.recipes failed with {}:\n{s}", .{ result.term, result.stderr });
         if (!std.mem.startsWith(u8, result.stdout, &long_name ++ "-1.2.3 ")) fail("list-payloads didn't print the package long.recipes makes:\n{s}", .{result.stdout});
     }
+    {
+        const recipes = try msvcup(io, arena, msvcup_exe, work_path, &env_map, &.{"print-builtin-recipes"});
+        if (recipes.term != .exited or recipes.term.exited != 0) fail("print-builtin-recipes failed with {}:\n{s}", .{ recipes.term, recipes.stderr });
+        try work_dir.writeFile(io, .{ .sub_path = "builtin.recipes", .data = recipes.stdout });
+        const builtin_list = try msvcup(io, arena, msvcup_exe, work_path, &env_map, &.{"list-payloads"});
+        const file_list = try msvcup(io, arena, msvcup_exe, work_path, &env_map, &.{ "list-payloads", "--no-builtin-recipes", "--add-recipes", "builtin.recipes" });
+        if (file_list.term != .exited or file_list.term.exited != 0) fail("list-payloads with the output of print-builtin-recipes failed with {}:\n{s}", .{ file_list.term, file_list.stderr });
+        if (!std.mem.eql(u8, builtin_list.stdout, file_list.stdout)) fail("the output of print-builtin-recipes doesn't select what the builtin recipes do, expected:\n{s}\nactual:\n{s}", .{ builtin_list.stdout, file_list.stdout });
+    }
     // rules that select a payload msvcup can't install as their package
     try work_dir.writeFile(io, .{ .sub_path = "cab.recipes", .data = "extra-{version} version={version} fileName=c.cab\n" });
     try work_dir.writeFile(io, .{ .sub_path = "ninja.recipes", .data = "# not a ninja release\nninja-{version} version={version} fileName=b.vsix\n" });

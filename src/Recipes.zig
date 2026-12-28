@@ -1,6 +1,5 @@
 //! Parses and matches the rules that select which manifest payloads belong to
-//! which msvcup package. The format is documented above RecipeOptions in
-//! msvcup.zig.
+//! which msvcup package. The format is documented in RECIPES.md.
 //!
 //! Recipes reference the text they were parsed from rather than copying it, so
 //! the text must stay in memory, i.e. the embedded builtin recipes or a file

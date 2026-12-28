@@ -25,6 +25,7 @@
         "src",
         "LICENSE",
         "README.md",
+        "RECIPES.md",
         "extrapkgs.lock",
     },
 }

@@ -1,5 +1,5 @@
-# Selects which manifest payloads belong to which msvcup package. The format is
-# documented above RecipeOptions in msvcup.zig.
+# Selects which manifest payloads belong to which msvcup package, see
+# https://github.com/marler8997/msvcup/blob/master/RECIPES.md
 
 # contains vcruntime.h
 msvc-{version} id=Microsoft.VC.{version}.CRT.Headers.base
